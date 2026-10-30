@@ -92,6 +92,9 @@ membot index all \
 
 Claude Code transcripts are read from `~/.claude/projects/**/*.jsonl`, or
 `$CLAUDE_CONFIG_DIR/projects/**/*.jsonl` when configured.
+Codex CLI and Codex-based desktop history (including the renamed ChatGPT app)
+is read from `sessions/` and `archived_sessions/` under `$CODEX_HOME`, defaulting
+to `~/.codex`. This does not include the separate ChatGPT chat app's history.
 OpenCode sessions are read from `opencode.db` in `$XDG_DATA_HOME/opencode`
 (default `~/.local/share/opencode`), using its SQLite message/part storage.
 The source database is opened read-only, including uncheckpointed WAL data.

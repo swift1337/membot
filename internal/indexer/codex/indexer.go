@@ -23,7 +23,7 @@ import (
 
 const (
 	sourceKind    = "codex"
-	parserVersion = "codex-jsonl-v1"
+	parserVersion = "codex-jsonl-v2"
 )
 
 type Options struct {
@@ -107,6 +107,9 @@ type eventEnvelope struct {
 // DefaultRoot returns the durable Codex transcript store. Desktop profile data
 // under Application Support is runtime/cache state and is intentionally ignored.
 func DefaultRoot() string {
+	if root := strings.TrimSpace(os.Getenv("CODEX_HOME")); root != "" {
+		return root
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return filepath.Join(".codex")
@@ -179,25 +182,27 @@ func Index(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 }
 
 func discover(root string) ([]transcriptFile, Result, error) {
-	sessionsRoot := filepath.Join(root, "sessions")
 	var transcripts []transcriptFile
-	err := filepath.WalkDir(sessionsRoot, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
+	for _, dir := range []string{"sessions", "archived_sessions"} {
+		sessionsRoot := filepath.Join(root, dir)
+		err := filepath.WalkDir(sessionsRoot, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			if strings.HasPrefix(entry.Name(), "rollout-") && strings.HasSuffix(entry.Name(), ".jsonl") {
+				transcripts = append(transcripts, transcriptFile{Path: path})
+			}
 			return nil
+		})
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, Result{}, fmt.Errorf("discover Codex sessions in %s: %w", sessionsRoot, err)
 		}
-		if strings.HasPrefix(entry.Name(), "rollout-") && strings.HasSuffix(entry.Name(), ".jsonl") {
-			transcripts = append(transcripts, transcriptFile{Path: path})
-		}
-		return nil
-	})
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, Result{}, nil
-		}
-		return nil, Result{}, fmt.Errorf("discover Codex sessions in %s: %w", sessionsRoot, err)
 	}
 	sort.Slice(transcripts, func(i, j int) bool {
 		return transcripts[i].Path < transcripts[j].Path
@@ -260,6 +265,26 @@ func indexTranscript(
 		_ = tx.Rollback()
 	}()
 	q := db.New(tx)
+
+	if existing.ID != 0 && existing.ParserVersion != parserVersion {
+		// Rebuild old parser output atomically: added record kinds change seq,
+		// and v1 used the timestamp prefix as part of modern thread IDs.
+		for _, statement := range []string{
+			`DELETE FROM file_mentions WHERE message_id IN (SELECT id FROM messages WHERE source_file_id = ?1)
+			 OR tool_call_id IN (SELECT t.id FROM tool_calls t JOIN messages m ON m.id = t.message_id WHERE m.source_file_id = ?1)`,
+			`DELETE FROM tool_calls WHERE message_id IN (SELECT id FROM messages WHERE source_file_id = ?)`,
+			`DELETE FROM message_blocks WHERE message_id IN (SELECT id FROM messages WHERE source_file_id = ?)`,
+			`DELETE FROM messages WHERE source_file_id = ?`,
+			`DELETE FROM parse_errors WHERE source_file_id = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement, existing.ID); err != nil {
+				return false, 0, 0, "", fmt.Errorf("reset old Codex parser output: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE conversations SET external_id = ? WHERE source_id = ? AND source_file_id = ?`, meta.ExternalID, sourceID, existing.ID); err != nil {
+			return false, 0, 0, "", fmt.Errorf("update Codex thread identity: %w", err)
+		}
+	}
 
 	dbProject, err := q.UpsertProject(ctx, db.UpsertProjectParams{
 		CanonicalPath: project.CanonicalPath,
@@ -418,6 +443,14 @@ func parseLine(raw []byte, lineNumber int64) (transcriptLine, conversationMeta, 
 	eventType := strings.TrimSpace(env.Type)
 	createdAt := parseTimestamp(firstNonEmpty(env.Timestamp, env.TS, env.Time))
 	meta := metaFromPayload(env.Payload)
+	// Early CLI rollouts contain a bare metadata header and response items.
+	if eventType == "" {
+		return transcriptLine{}, metaFromPayload(raw), false, nil
+	}
+	if eventType == "message" || eventType == "function_call" || eventType == "custom_tool_call" {
+		line, ok, err := parseResponseItem(raw, raw, lineNumber, createdAt)
+		return line, meta, ok, err
+	}
 	if eventType == "session_meta" {
 		return transcriptLine{}, meta, false, nil
 	}
@@ -497,12 +530,19 @@ func parseResponseItem(rawItem json.RawMessage, rawLine []byte, lineNumber int64
 		return transcriptLine{LineNumber: lineNumber, Role: role, CreatedAt: createdAt, Raw: rawLine, Blocks: blocks}, true, nil
 	}
 
-	if itemType == "function_call" || itemType == "tool_call" {
+	if itemType == "function_call" || itemType == "tool_call" || itemType == "custom_tool_call" {
 		name := firstNonEmpty(jsonString(item["name"]), jsonString(item["tool_name"]))
 		if name == "" {
 			return transcriptLine{}, false, nil
 		}
 		args := firstRaw(item["arguments"], item["args"], item["input"])
+		// Function arguments are JSON encoded inside a string on disk. Custom
+		// tools instead carry free-form input, which must remain a JSON string.
+		if itemType != "custom_tool_call" {
+			if decoded := jsonString(args); json.Valid([]byte(decoded)) {
+				args = json.RawMessage(decoded)
+			}
+		}
 		workingDir := firstNonEmpty(jsonString(item["working_directory"]), jsonString(item["cwd"]))
 		text := "Tool call: " + name
 		return transcriptLine{
@@ -721,6 +761,13 @@ func conversationIDFromPath(path string) string {
 	rest := strings.TrimPrefix(base, "rollout-")
 	if idx := strings.LastIndex(rest, "Z-"); idx >= 0 && idx+2 < len(rest) {
 		return rest[idx+2:]
+	}
+	// Current rollout timestamps omit Z: YYYY-MM-DDTHH-MM-SS-<thread id>.
+	if len(rest) > 20 && rest[19] == '-' {
+		if _, err := time.Parse("2006-01-02T15-04-05", rest[:19]); err == nil {
+			id, _, _ := strings.Cut(rest[20:], "_")
+			return id
+		}
 	}
 	return rest
 }

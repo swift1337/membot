@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/swift1337/membot/internal/db"
 	"github.com/swift1337/membot/internal/store"
 )
@@ -211,6 +214,133 @@ func TestIndexCodexTranscriptFallsBackToSessionIndexAndJSONLMetadata(t *testing.
 	if project.CanonicalPath.String != "/Users/example/index-project" {
 		t.Fatalf("project path = %#v", project.CanonicalPath)
 	}
+}
+
+func TestIndexCodexStorageFormats(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name       string
+		dir        string
+		transcript string
+	}{
+		{
+			name: "desktopArchive",
+			dir:  "archived_sessions",
+			transcript: `{"type":"session_meta","payload":{"id":"thread-storage","cwd":"/example/project"}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Inspect storage"}]}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Inspect storage"}]}}}
+{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}"}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Storage inspected"}]}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","text":"Storage inspected"}}}
+`,
+		},
+		{
+			name: "legacyCLI",
+			dir:  "sessions",
+			transcript: `{"id":"thread-storage","timestamp":"2025-06-04T10:00:00Z","instructions":"never searchable"}
+{"type":"message","role":"user","content":[{"type":"input_text","text":"Inspect storage"}]}
+{"type":"function_call","name":"shell","arguments":"{\"command\":\"pwd\"}"}
+{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}
+{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Storage inspected"}]}
+`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// ARRANGE
+			root := t.TempDir()
+			dir := filepath.Join(root, tt.dir)
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			path := filepath.Join(dir, "rollout-2026-10-09T18-58-04-thread-storage.jsonl")
+			require.NoError(t, os.WriteFile(path, []byte(tt.transcript), 0o600))
+			createStateDB(t, filepath.Join(root, "state_5.sqlite"), "thread-storage", "Storage title", "/example/project")
+			st, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "index.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+
+			// ACT
+			result, err := Index(t.Context(), st, Options{Root: root})
+
+			// ASSERT
+			require.NoError(t, err)
+			assert.Equal(t, 1, result.FilesIndexed)
+			assert.Equal(t, 4, result.MessagesIndexed)
+			assert.Zero(t, result.ParseErrors)
+			conversations, err := st.Queries().ListConversations(t.Context(), db.ListConversationsParams{Limit: 10})
+			require.NoError(t, err)
+			require.Len(t, conversations, 1)
+			assert.Equal(t, "thread-storage", conversations[0].ExternalID)
+			assert.Equal(t, "Storage title", conversations[0].Title.String)
+			project, err := st.Queries().GetProject(t.Context(), conversations[0].ProjectID.Int64)
+			require.NoError(t, err)
+			assert.Equal(t, "/example/project", project.CanonicalPath.String)
+			messages, err := st.Queries().ListConversationMessages(t.Context(), conversations[0].ID)
+			require.NoError(t, err)
+			require.Len(t, messages, 4)
+			assert.Equal(t, "Inspect storage", messages[0].Text.String)
+			assert.Equal(t, "Storage inspected", messages[3].Text.String)
+			for i, expected := range []struct{ name, args string }{
+				{"shell", `{"command":"pwd"}`},
+				{"apply_patch", `"*** Begin Patch\n*** End Patch"`},
+			} {
+				assert.False(t, messages[i+1].Text.Valid)
+				calls, err := st.Queries().ListMessageToolCalls(t.Context(), messages[i+1].ID)
+				require.NoError(t, err)
+				require.Len(t, calls, 1)
+				assert.Equal(t, expected.name, calls[0].ToolName)
+				assert.JSONEq(t, expected.args, calls[0].ArgumentsJson.String)
+				assert.Equal(t, "/example/project", calls[0].WorkingDirectory.String)
+			}
+
+			// ACT / ASSERT: unchanged files remain idempotent.
+			result, err = Index(t.Context(), st, Options{Root: root})
+			require.NoError(t, err)
+			assert.Equal(t, 1, result.FilesSkipped)
+			assert.Zero(t, result.MessagesIndexed)
+
+			// ARRANGE: simulate v1's timestamp-prefixed identity and stale output.
+			_, err = st.DB().ExecContext(t.Context(), `UPDATE source_files SET parser_version = 'codex-jsonl-v1'`)
+			require.NoError(t, err)
+			_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET external_id = '2026-10-09T18-58-04-thread-storage'`)
+			require.NoError(t, err)
+			// ACT
+			result, err = Index(t.Context(), st, Options{Root: root})
+			// ASSERT: upgrade replaces output without duplicate conversations or raw-line conflicts.
+			require.NoError(t, err)
+			assert.Equal(t, 4, result.MessagesIndexed)
+			conversations, err = st.Queries().ListConversations(t.Context(), db.ListConversationsParams{Limit: 10})
+			require.NoError(t, err)
+			require.Len(t, conversations, 1)
+			assert.Equal(t, "thread-storage", conversations[0].ExternalID)
+			messages, err = st.Queries().ListConversationMessages(t.Context(), conversations[0].ID)
+			require.NoError(t, err)
+			require.Len(t, messages, 4)
+			assert.Equal(t, "Storage inspected", messages[3].Text.String)
+
+			// ARRANGE: a session receives a newly persisted response.
+			file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			require.NoError(t, err)
+			_, err = file.WriteString("{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"New response\"}}\n")
+			require.NoError(t, err)
+			require.NoError(t, file.Close())
+			// ACT / ASSERT
+			result, err = Index(t.Context(), st, Options{Root: root})
+			require.NoError(t, err)
+			assert.Equal(t, 5, result.MessagesIndexed)
+			messages, err = st.Queries().ListConversationMessages(t.Context(), conversations[0].ID)
+			require.NoError(t, err)
+			require.Len(t, messages, 5)
+			assert.Equal(t, "New response", messages[4].Text.String)
+		})
+	}
+}
+
+func TestDefaultRootUsesCodexHome(t *testing.T) {
+	// ARRANGE
+	root := t.TempDir()
+	t.Setenv("CODEX_HOME", root)
+	// ACT / ASSERT
+	assert.Equal(t, root, DefaultRoot())
 }
 
 func createStateDB(t *testing.T, path, id, title, cwd string) {

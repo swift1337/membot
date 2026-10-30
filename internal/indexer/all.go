@@ -140,7 +140,8 @@ func sourceAvailability(opts AllOptions) []sourceStatus {
 	return []sourceStatus{
 		{DisplayName: "Cursor", Found: dirExists(defaultString(opts.Cursor.Root, cursor.DefaultRoot()))},
 		{DisplayName: "Claude", Found: dirExists(filepath.Join(defaultString(opts.Claude.Root, claude.DefaultRoot()), "projects"))},
-		{DisplayName: "Codex", Found: dirExists(filepath.Join(defaultString(opts.Codex.Root, codex.DefaultRoot()), "sessions"))},
+		{DisplayName: "Codex", Found: dirExists(filepath.Join(defaultString(opts.Codex.Root, codex.DefaultRoot()), "sessions")) ||
+			dirExists(filepath.Join(defaultString(opts.Codex.Root, codex.DefaultRoot()), "archived_sessions"))},
 		{DisplayName: "OpenCode", Found: fileExists(filepath.Join(defaultString(opts.OpenCode.Root, opencode.DefaultRoot()), "opencode.db"))},
 	}
 }

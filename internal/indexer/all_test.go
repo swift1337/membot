@@ -49,6 +49,16 @@ func TestFoundSourceNames(t *testing.T) {
 			t.Fatalf("source %d = %q, want %q", i, got[i], want[i])
 		}
 	}
+
+	// ARRANGE: an archive-only Codex store must still participate in index all.
+	require.NoError(t, os.Rename(filepath.Join(codexRoot, "sessions"), filepath.Join(codexRoot, "archived_sessions")))
+	// ACT / ASSERT
+	require.Equal(t, want, FoundSourceNames(AllOptions{
+		Cursor:   CursorOptions{Root: cursorRoot},
+		Claude:   ClaudeOptions{Root: claudeRoot},
+		Codex:    CodexOptions{Root: codexRoot},
+		OpenCode: OpenCodeOptions{Root: openCodeRoot},
+	}))
 }
 
 func TestIndexAllSkipsMissingSources(t *testing.T) {
