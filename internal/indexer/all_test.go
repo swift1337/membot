@@ -59,6 +59,19 @@ func TestFoundSourceNames(t *testing.T) {
 		Codex:    CodexOptions{Root: codexRoot},
 		OpenCode: OpenCodeOptions{Root: openCodeRoot},
 	}))
+
+	// ARRANGE: Desktop history exists without any exported projects directory.
+	desktopRoot := filepath.Join(root, "desktop")
+	require.NoError(t, os.MkdirAll(filepath.Join(desktopRoot, "globalStorage"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(desktopRoot, "globalStorage", "state.vscdb"), nil, 0o600))
+	require.NoError(t, os.Remove(cursorRoot))
+	// ACT / ASSERT
+	require.Equal(t, want, FoundSourceNames(AllOptions{
+		Cursor:   CursorOptions{Root: cursorRoot, DesktopRoot: desktopRoot},
+		Claude:   ClaudeOptions{Root: claudeRoot},
+		Codex:    CodexOptions{Root: codexRoot},
+		OpenCode: OpenCodeOptions{Root: openCodeRoot},
+	}))
 }
 
 func TestIndexAllSkipsMissingSources(t *testing.T) {

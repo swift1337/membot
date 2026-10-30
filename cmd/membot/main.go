@@ -71,6 +71,8 @@ func setup() error {
 	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.ClaudeRoot, "claude-root", claude.DefaultRoot(), "Claude Code data root")
 	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.CodexRoot, "codex-root", codex.DefaultRoot(), "Codex data root")
 	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.CursorRoot, "cursor-root", cursor.DefaultRoot(), "Cursor projects root")
+	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.CursorDesktopRoot, "cursor-desktop-root", "", "Cursor Desktop User directory (auto-discovered with the default projects root)")
+	cmdIndexCursor.Flags().StringVar(&runtimeConfig.Indexing.CursorDesktopRoot, "cursor-desktop-root", "", "Cursor Desktop User directory (auto-discovered with the default projects root)")
 	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.OpenCodeRoot, "opencode-root", opencode.DefaultRoot(), "OpenCode data root containing opencode.db")
 	cmdIndexOpenCode.Flags().StringVar(&runtimeConfig.Indexing.OpenCodeRoot, "opencode-root", opencode.DefaultRoot(), "OpenCode data root containing opencode.db")
 	cmdIndexAll.Flags().BoolVar(&runtimeConfig.Indexing.Watch, "watch", false, "Keep indexing on an interval until interrupted")

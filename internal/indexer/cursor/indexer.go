@@ -24,7 +24,7 @@ import (
 
 const (
 	sourceKind    = "cursor"
-	parserVersion = "cursor-jsonl-v6"
+	parserVersion = "cursor-jsonl-v7"
 )
 
 var (
@@ -38,6 +38,9 @@ var (
 
 type Options struct {
 	Root string
+	// DesktopRoot is Cursor's User directory. With the default projects root,
+	// the installed Desktop location is included automatically.
+	DesktopRoot string
 }
 
 type Result struct {
@@ -69,9 +72,11 @@ type workspaceFolder struct {
 type transcriptFile struct {
 	Project projectDir
 	Path    string
+	Parent  sql.NullString
 }
 
 type transcriptLine struct {
+	Type           string          `json:"type"`
 	Role           string          `json:"role"`
 	Timestamp      string          `json:"timestamp"`
 	CreatedAt      string          `json:"created_at"`
@@ -124,6 +129,27 @@ func Index(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	desktopRoot := opts.DesktopRoot
+	if desktopRoot == "" && root == DefaultRoot() {
+		desktopRoot = DefaultDesktopRoot()
+	}
+	desktop, desktopProjects, err := discoverDesktop(ctx, desktopRoot)
+	if err != nil {
+		return result, err
+	}
+	for i := range projects {
+		if project, ok := desktopProjects[projects[i].Slug]; ok {
+			projects[i].CanonicalPath = project.CanonicalPath
+			projects[i].Name = project.Name
+		}
+	}
+	transcriptProjects := make(map[string]projectDir)
+	for i := range transcripts {
+		if project, ok := desktopProjects[transcripts[i].Project.Slug]; ok {
+			transcripts[i].Project = project
+		}
+		transcriptProjects[externalID(transcripts[i].Path)] = transcripts[i].Project
+	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	indexedProjects := make(map[string]struct{})
@@ -132,6 +158,25 @@ func Index(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 			return result, err
 		}
 		indexedProjects[project.Slug] = struct{}{}
+	}
+	for _, chat := range desktop {
+		if _, ok := transcriptProjects[externalID(chat.Transcript.Path)]; ok {
+			// Exports and Desktop bubbles can contain different turns. Preserve
+			// the existing transcript contract instead of replacing export text.
+			continue
+		}
+		indexed, err := indexDesktopConversation(ctx, st, source.ID, chat, now)
+		if err != nil {
+			return result, err
+		}
+		indexedProjects[chat.Transcript.Project.Slug] = struct{}{}
+		result.FilesDiscovered++
+		if indexed {
+			result.FilesIndexed++
+			result.MessagesIndexed += len(chat.Lines)
+		} else {
+			result.FilesSkipped++
+		}
 	}
 	for _, transcript := range transcripts {
 		select {
@@ -154,6 +199,7 @@ func Index(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 		result.FilesSkipped++
 	}
 	result.ProjectsIndexed = len(indexedProjects)
+	result.ProjectsDiscovered = len(indexedProjects)
 
 	return result, nil
 }
@@ -500,7 +546,18 @@ func indexTranscript(
 	if sourceFileUnchanged(existing, info, hash) {
 		return false, 0, 0, nil
 	}
+	lines, parseErrors, err := parseTranscriptFile(transcript.Path)
+	if err != nil {
+		return false, 0, 0, err
+	}
+	return indexParsedTranscript(ctx, st, sourceID, transcript, indexedAt, info.Size(), info.ModTime(), hash, lines, parseErrors)
+}
 
+func indexParsedTranscript(
+	ctx context.Context, st *store.Store, sourceID int64, transcript transcriptFile,
+	indexedAt string, size int64, modTime time.Time, hash string,
+	lines []parsedLine, parseErrors []parseError,
+) (bool, int, int, error) {
 	tx, err := st.DB().BeginTx(ctx, nil)
 	if err != nil {
 		return false, 0, 0, fmt.Errorf("begin Cursor transcript transaction: %w", err)
@@ -526,8 +583,8 @@ func indexTranscript(
 		ProjectID:     sql.NullInt64{Int64: project.ID, Valid: true},
 		Path:          transcript.Path,
 		Kind:          "transcript",
-		SizeBytes:     sql.NullInt64{Int64: info.Size(), Valid: true},
-		MtimeUnix:     sql.NullInt64{Int64: info.ModTime().Unix(), Valid: true},
+		SizeBytes:     sql.NullInt64{Int64: size, Valid: true},
+		MtimeUnix:     sql.NullInt64{Int64: modTime.Unix(), Valid: true},
 		Sha256:        sql.NullString{String: hash, Valid: true},
 		IndexedAt:     sql.NullString{String: indexedAt, Valid: true},
 		ParserVersion: parserVersion,
@@ -537,28 +594,50 @@ func indexTranscript(
 	}
 
 	conversationID := externalID(transcript.Path)
-	lines, parseErrors, err := parseTranscriptFile(transcript.Path)
-	if err != nil {
-		return false, 0, 0, err
+	parent := transcript.Parent
+	if !parent.Valid {
+		parent = parentExternalID(transcript.Path)
 	}
-	fallbackCreatedAt := info.ModTime().UTC().Format(time.RFC3339)
+	fallbackCreatedAt := modTime.UTC().Format(time.RFC3339)
 	startedAt, endedAt := conversationTimes(lines, fallbackCreatedAt)
 
+	// If this chat changes storage representation, invalidate the old snapshot
+	// so returning to an unchanged export cannot leave Desktop messages in place.
+	if _, err := tx.ExecContext(ctx, `UPDATE source_files SET parser_version = ''
+WHERE id IN (SELECT source_file_id FROM conversations WHERE source_id = ? AND external_id = ?)
+AND id <> ?`, sourceID, conversationID, sourceFile.ID); err != nil {
+		return false, 0, 0, fmt.Errorf("invalidate previous Cursor snapshot: %w", err)
+	}
 	conversation, err := q.UpsertConversation(ctx, db.UpsertConversationParams{
 		SourceID:         sourceID,
 		ProjectID:        sql.NullInt64{Int64: project.ID, Valid: true},
 		SourceFileID:     sql.NullInt64{Int64: sourceFile.ID, Valid: true},
 		ExternalID:       conversationID,
-		ParentExternalID: parentExternalID(transcript.Path),
+		ParentExternalID: parent,
 		Title:            titleFromLines(lines),
 		StartedAt:        sql.NullString{String: startedAt, Valid: startedAt != ""},
 		EndedAt:          sql.NullString{String: endedAt, Valid: endedAt != ""},
 		MessageCount:     int64(len(lines)),
-		IsSubagent:       boolInt64(strings.Contains(transcript.Path, string(filepath.Separator)+"subagents"+string(filepath.Separator))),
+		IsSubagent:       boolInt64(transcript.Parent.Valid || strings.Contains(transcript.Path, string(filepath.Separator)+"subagents"+string(filepath.Separator))),
 		RawPath:          transcript.Path,
 	})
 	if err != nil {
 		return false, 0, 0, fmt.Errorf("upsert conversation %s: %w", conversationID, err)
+	}
+	// A refreshed snapshot can remove turns or blocks (e.g. after a branch edit).
+	// Replace dependent rows atomically rather than retaining stale search hits.
+	for _, statement := range []string{
+		`DELETE FROM file_mentions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`,
+		`DELETE FROM tool_calls WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`,
+		`DELETE FROM message_blocks WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`,
+		`DELETE FROM messages WHERE conversation_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement, conversation.ID); err != nil {
+			return false, 0, 0, fmt.Errorf("replace conversation messages: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM parse_errors WHERE source_file_id = ?`, sourceFile.ID); err != nil {
+		return false, 0, 0, fmt.Errorf("replace parse errors: %w", err)
 	}
 
 	for _, parseErr := range parseErrors {
@@ -830,6 +909,9 @@ func parseTranscriptFile(path string) ([]parsedLine, []parseError, error) {
 			})
 			continue
 		}
+		if parsed.Role == "" {
+			continue // Cursor turn lifecycle event, not a message.
+		}
 		lines = append(lines, parsed)
 	}
 	if err := scanner.Err(); err != nil {
@@ -843,6 +925,9 @@ func parseLine(raw []byte, lineNumber int64) (parsedLine, error) {
 	var line transcriptLine
 	if err := json.Unmarshal(raw, &line); err != nil {
 		return parsedLine{}, err
+	}
+	if line.Type == "turn_ended" && line.Role == "" {
+		return parsedLine{}, nil
 	}
 	line.Raw = append([]byte(nil), raw...)
 

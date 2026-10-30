@@ -24,7 +24,8 @@ type ClaudeOptions struct {
 }
 
 type CursorOptions struct {
-	Root string
+	Root        string
+	DesktopRoot string
 }
 
 type OpenCodeOptions struct {
@@ -66,7 +67,7 @@ func IndexAll(ctx context.Context, st *store.Store, opts AllOptions) (AllResult,
 	var cursorResult cursor.Result
 	if found[0].Found {
 		g.Go(func() error {
-			result, err := cursor.Index(ctx, st, cursor.Options{Root: opts.Cursor.Root})
+			result, err := cursor.Index(ctx, st, cursor.Options{Root: opts.Cursor.Root, DesktopRoot: opts.Cursor.DesktopRoot})
 			if err != nil {
 				return fmt.Errorf("index cursor: %w", err)
 			}
@@ -137,8 +138,14 @@ type sourceStatus struct {
 }
 
 func sourceAvailability(opts AllOptions) []sourceStatus {
+	cursorRoot := defaultString(opts.Cursor.Root, cursor.DefaultRoot())
+	desktopRoot := opts.Cursor.DesktopRoot
+	if expanded, err := expandPath(cursorRoot); err == nil && expanded == cursor.DefaultRoot() && desktopRoot == "" {
+		desktopRoot = cursor.DefaultDesktopRoot()
+	}
 	return []sourceStatus{
-		{DisplayName: "Cursor", Found: dirExists(defaultString(opts.Cursor.Root, cursor.DefaultRoot()))},
+		{DisplayName: "Cursor", Found: dirExists(cursorRoot) ||
+			(desktopRoot != "" && fileExists(filepath.Join(desktopRoot, "globalStorage", "state.vscdb")))},
 		{DisplayName: "Claude", Found: dirExists(filepath.Join(defaultString(opts.Claude.Root, claude.DefaultRoot()), "projects"))},
 		{DisplayName: "Codex", Found: dirExists(filepath.Join(defaultString(opts.Codex.Root, codex.DefaultRoot()), "sessions")) ||
 			dirExists(filepath.Join(defaultString(opts.Codex.Root, codex.DefaultRoot()), "archived_sessions"))},

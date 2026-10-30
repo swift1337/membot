@@ -69,7 +69,9 @@ func runIndexCursor(cmd *cobra.Command, args []string) error {
 		_ = db.Close()
 	}()
 
-	result, err := cursor.Index(cmd.Context(), db, cursor.Options{Root: runtimeConfig.Indexing.CursorRoot})
+	result, err := cursor.Index(cmd.Context(), db, cursor.Options{
+		Root: runtimeConfig.Indexing.CursorRoot, DesktopRoot: runtimeConfig.Indexing.CursorDesktopRoot,
+	})
 	if err != nil {
 		return err
 	}
@@ -158,7 +160,7 @@ func runIndexAll(cmd *cobra.Command, args []string) error {
 	opts := indexer.AllOptions{
 		Codex:    indexer.CodexOptions{Root: runtimeConfig.Indexing.CodexRoot},
 		Claude:   indexer.ClaudeOptions{Root: runtimeConfig.Indexing.ClaudeRoot},
-		Cursor:   indexer.CursorOptions{Root: runtimeConfig.Indexing.CursorRoot},
+		Cursor:   indexer.CursorOptions{Root: runtimeConfig.Indexing.CursorRoot, DesktopRoot: runtimeConfig.Indexing.CursorDesktopRoot},
 		OpenCode: indexer.OpenCodeOptions{Root: runtimeConfig.Indexing.OpenCodeRoot},
 	}
 	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Found: %s\n", formatFoundSources(indexer.FoundSourceNames(opts))); err != nil {

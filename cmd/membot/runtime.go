@@ -28,14 +28,15 @@ type queryConfig struct {
 }
 
 type indexingConfig struct {
-	CursorRoot   string
-	ClaudeRoot   string
-	CodexRoot    string
-	OpenCodeRoot string
-	Reindex      bool
-	Watch        bool
-	Interval     time.Duration
-	LockPath     string
+	CursorRoot        string
+	CursorDesktopRoot string
+	ClaudeRoot        string
+	CodexRoot         string
+	OpenCodeRoot      string
+	Reindex           bool
+	Watch             bool
+	Interval          time.Duration
+	LockPath          string
 }
 
 type serviceConfig struct {

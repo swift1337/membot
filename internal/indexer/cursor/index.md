@@ -27,6 +27,60 @@ Cursor keeps per-workspace metadata under the user's home directory:
 The `membot index cursor` command uses this default root. To index a custom
 Cursor root, use `membot index all --cursor-root /path/to/projects`.
 
+### Cursor Desktop SQLite history
+
+With the default projects root, the indexer also reads the installed Desktop
+app's `User/globalStorage/state.vscdb`. The default User directory is:
+
+- macOS: `~/Library/Application Support/Cursor/User`
+- Linux: `${XDG_CONFIG_HOME:-~/.config}/Cursor/User`
+- Windows: `%APPDATA%/Cursor/User`
+
+For a custom projects root, Desktop discovery is disabled unless the caller
+also supplies `Options.DesktopRoot` (the User directory, not the DB file), or
+passes `--cursor-desktop-root` to `index cursor` or `index all`. Missing Desktop
+storage is optional, like a missing projects root. `index all` discovers a
+Desktop-only store even when the projects directory does not exist.
+
+Desktop databases are opened with SQLite `mode=ro`; a read transaction includes
+committed WAL content and keeps each global composer/bubble snapshot consistent.
+The source is never migrated, checkpointed, or written by membot.
+
+- `cursorDiskKV['composerData:<id>']` supplies ordered
+  `fullConversationHeadersOnly` entries.
+- `cursorDiskKV['bubbleId:<composer-id>:<bubble-id>']` supplies each message;
+  `type=1` means user and `type=2` means assistant.
+- `toolFormerData` supplies tool name, status, arguments (`rawArgs`, falling
+  back to `params`), and result. Results become searchable `tool_result` blocks;
+  original bubble JSON remains on `messages.raw_json`.
+- Workspace mapping uses `workspaceStorage/*/workspace.json`,
+  `composer.composerData` in workspace databases, global `composerHeaders`,
+  `workspaceIdentifier`, and local `workspaceUris` in bubbles. Unknown mappings
+  stay explicitly unassigned rather than guessing from a tool's file path.
+- `subagentInfo.parentComposerId` supplies Desktop subagent links.
+
+When the same conversation ID has a JSONL export, **JSONL wins**. Exports and
+Desktop snapshots can contain different turns; replacing the export with bubbles
+would silently discard export text. Desktop fills conversations missing from
+JSONL, not a second duplicate copy. Consequently, Desktop-only details of an
+overlapping chat are not merged into its export.
+
+Desktop source paths are logical locators of the form
+`.../state.vscdb/composerData/<id>`, not actual transcript files. Their source
+hash covers composer JSON, every referenced bubble, and the selected project.
+A bubble-only edit therefore refreshes the chat even when composer metadata
+does not change. `files_*` result counters count these logical snapshots as
+well as JSONL files.
+
+Validation against installed Cursor **3.14.7** found 102 JSONL exports and 155
+Desktop composers with ordered messages, with 93 overlapping IDs: 164 distinct
+conversations. All 7,035 referenced Desktop bubbles existed. Another 150
+non-null composer records had no ordered messages and no populated
+`conversationMap`; they are not imported as empty chats. Binary `agentKv`
+content, thinking-only payloads, attachments, and orphan/unreferenced bubbles
+are not separately indexed. This is coverage of the observed local formats,
+not a guarantee for every historical or future Cursor schema.
+
 ### Project slugs
 
 Each subdirectory of the projects root is a **project slug**. Cursor encodes
@@ -40,6 +94,8 @@ the workspace path in the slug by replacing path separators with hyphens:
 Slugs starting with `Users-` or `Volumes-` are treated as path-encoded
 workspaces. The indexer converts them back with
 `strings.ReplaceAll(slug, "-", "/")` and prepends `/`.
+When Desktop workspace metadata is available for the same slug, its actual
+path overrides this lossy heuristic, preserving hyphens in directory names.
 
 Some slugs are opaque numeric IDs (for example `1775236909581`). These usually
 contain only `terminals/` and no `agent-transcripts/`. They are skipped unless
@@ -99,7 +155,7 @@ indexer today:
 
 ## Transcript line format
 
-Each non-empty line is a JSON object. The parser (`cursor-jsonl-v5`) expects:
+Each non-empty line is a JSON object. The parser (`cursor-jsonl-v7`) expects:
 
 ```json
 {
@@ -118,6 +174,8 @@ Each non-empty line is a JSON object. The parser (`cursor-jsonl-v5`) expects:
 
 Only `role` and `message.content` are required for a successful parse. Missing
 `role` defaults to `"unknown"`.
+Cursor's `{"type":"turn_ended","status":"success"}` (or `error`) lifecycle
+records are skipped, not stored as unknown-role empty messages.
 
 ### Message content shapes
 
@@ -182,7 +240,7 @@ records for provenance.
 
 ## How membot indexes transcripts
 
-Entry point: `cursor.Index(ctx, store, Options{Root})`.
+Entry point: `cursor.Index(ctx, store, Options{Root, DesktopRoot})`.
 
 CLI: `membot index cursor [--reindex]`.
 
@@ -207,12 +265,16 @@ discover(root)
 A transcript is **skipped** when an existing `source_files` row matches:
 
 - Same `source_id` + absolute path
-- Same `size_bytes`, `mtime_unix`, `sha256`
-- Same `parser_version` (`cursor-jsonl-v5`)
+- Same `size_bytes`, second-resolution `mtime_unix`
+- Same `parser_version` (`cursor-jsonl-v7`)
 
-Any change to file content, mtime, or parser version triggers a full re-index
-of that file inside a single DB transaction (upserts replace prior rows for
-that conversation via sqlc upsert keys).
+The metadata fast path does not rehash unchanged files. A same-size rewrite
+preserving the same mtime second can therefore be missed for JSONL (Desktop
+snapshots always compare content hashes). Changed metadata or parser version
+triggers a full re-index in one transaction. Previous messages, blocks, tools,
+mentions, and parse errors are replaced so shortening a transcript cannot leave
+stale FTS hits. Switching between Desktop and JSONL invalidates the previous
+representation's skip cache.
 
 `--reindex` deletes the entire SQLite database and rebuilds from scratch.
 
@@ -345,13 +407,15 @@ same file are still indexed.
 
 `projects_indexed` counts distinct discovered project slugs upserted in this
 run, including `.code-workspace` folders and projects with no transcript files.
-`files_indexed` / `files_skipped` describe transcript files only.
+`files_indexed` / `files_skipped` describe JSONL files and Desktop chat snapshots.
 
 ## Code map
 
 | File | Responsibility |
 |------|----------------|
 | `internal/indexer/cursor/indexer.go` | Discovery, parsing, message file mentions, DB writes |
+| `internal/indexer/cursor/desktop.go` | Read-only Desktop SQLite discovery and bubble parsing |
+| `internal/indexer/cursor/desktop_test.go` | WAL, deduplication, tools, mapping, refresh regression |
 | `internal/indexer/cursor/tools.go` | Tool call indexing and tool-path file extraction |
 | `internal/indexer/cursor/indexer_test.go` | Timestamp, mention, and tool parsing tests |
 | `cmd/membot/main.go` | CLI commands (`index cursor`, `query`, `query files`, `mcp`) |
@@ -364,7 +428,7 @@ Key constants in `indexer.go`:
 
 ```go
 sourceKind    = "cursor"
-parserVersion = "cursor-jsonl-v5"
+parserVersion = "cursor-jsonl-v7"
 ```
 
 Bump `parserVersion` when parsing logic changes so existing files are re-read.
@@ -378,7 +442,8 @@ Bump `parserVersion` when parsing logic changes so existing files are re-read.
 4. **Subagent transcripts** are indexed as separate conversations with
    `is_subagent=1` and `parent_external_id` pointing at the parent UUID.
 5. **Do not assume** `agent-tools/`, `terminals/`, or `mcps/` are searchable;
-   only `agent-transcripts/**/*.jsonl` is ingested today.
+   JSONL exports and supported Desktop conversation snapshots are ingested,
+   not these auxiliary caches.
 6. When changing the parser, update tests in `indexer_test.go`, bump
    `parserVersion`, and run `make lint` + `go test ./internal/indexer/cursor/...`.
 

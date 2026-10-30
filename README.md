@@ -90,6 +90,10 @@ membot index all \
   --opencode-root ~/.local/share/opencode
 ```
 
+Cursor indexing reads JSONL exports and automatically adds Desktop-only chats
+from the installed app's local SQLite store. JSONL exports take precedence on
+overlap. Use `--cursor-desktop-root /path/to/Cursor/User` with `index cursor`
+or `index all` to override the Desktop location.
 Claude Code transcripts are read from `~/.claude/projects/**/*.jsonl`, or
 `$CLAUDE_CONFIG_DIR/projects/**/*.jsonl` when configured.
 Codex CLI and Codex-based desktop history (including the renamed ChatGPT app)
