@@ -24,7 +24,7 @@ import (
 
 const (
 	sourceKind    = "claude"
-	parserVersion = "claude-jsonl-v1"
+	parserVersion = "claude-jsonl-v2"
 )
 
 var (
@@ -94,6 +94,8 @@ type parsedLine struct {
 	CreatedAt  string
 	Raw        []byte
 	Cwd        string
+	SessionID  string
+	Sidechain  bool
 	Blocks     []contentBlock
 }
 
@@ -124,6 +126,9 @@ type fileMention struct {
 // DefaultRoot returns the Claude Code data directory, which contains
 // project-scoped JSONL transcripts under projects/.
 func DefaultRoot() string {
+	if root := os.Getenv("CLAUDE_CONFIG_DIR"); root != "" {
+		return root
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return filepath.Join(".claude")
@@ -206,7 +211,8 @@ func discover(root string) ([]projectDir, []transcriptFile, Result, error) {
 			continue
 		}
 		project := newProjectDir(filepath.Join(projectsRoot, entry.Name()), entry.Name())
-		projects = append(projects, project)
+		firstTranscript := len(transcripts)
+		resolvedPath := false
 		err := filepath.WalkDir(project.Path, func(path string, dirEntry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
@@ -217,11 +223,26 @@ func discover(root string) ([]projectDir, []transcriptFile, Result, error) {
 			if filepath.Ext(dirEntry.Name()) != ".jsonl" {
 				return nil
 			}
+			if !resolvedPath {
+				cwd, err := projectCwd(path, entry.Name())
+				if err != nil {
+					return err
+				}
+				if cwd != "" {
+					project.CanonicalPath = sql.NullString{String: cwd, Valid: true}
+					project.Name = sql.NullString{String: filepath.Base(cwd), Valid: true}
+					resolvedPath = true
+				}
+			}
 			transcripts = append(transcripts, transcriptFile{Project: project, Path: path})
 			return nil
 		})
 		if err != nil {
 			return nil, nil, Result{}, fmt.Errorf("discover transcripts in %s: %w", project.Path, err)
+		}
+		projects = append(projects, project)
+		for i := firstTranscript; i < len(transcripts); i++ {
+			transcripts[i].Project = project
 		}
 	}
 
@@ -236,6 +257,35 @@ func discover(root string) ([]projectDir, []transcriptFile, Result, error) {
 		ProjectsDiscovered: len(projects),
 		FilesDiscovered:    len(transcripts),
 	}, nil
+}
+
+// projectCwd recovers paths containing hyphens or other characters that cannot
+// be unambiguously decoded from a project directory name. Ignore cwd changes
+// that do not encode back to this project.
+func projectCwd(path, encodedName string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		var line transcriptLine
+		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil || line.Cwd == "" {
+			continue
+		}
+		encoded := strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+				return r
+			}
+			return '-'
+		}, line.Cwd)
+		if encoded == encodedName {
+			return line.Cwd, nil
+		}
+	}
+	return "", scanner.Err()
 }
 
 func newProjectDir(path string, encodedName string) projectDir {
@@ -354,18 +404,28 @@ func indexTranscript(
 	fallbackCreatedAt := info.ModTime().UTC().Format(time.RFC3339)
 	startedAt, endedAt := conversationTimes(lines, fallbackCreatedAt)
 	conversationID := externalID(transcript.Path)
+	parentID := parentExternalID(transcript.Path)
+	isSubagent := isSubagentPath(transcript.Path)
+	for _, line := range lines {
+		if line.Sidechain {
+			isSubagent = true
+			if !parentID.Valid && line.SessionID != "" && line.SessionID != conversationID {
+				parentID = sql.NullString{String: line.SessionID, Valid: true}
+			}
+		}
+	}
 
 	conversation, err := q.UpsertConversation(ctx, db.UpsertConversationParams{
 		SourceID:         sourceID,
 		ProjectID:        sql.NullInt64{Int64: project.ID, Valid: true},
 		SourceFileID:     sql.NullInt64{Int64: sourceFile.ID, Valid: true},
 		ExternalID:       conversationID,
-		ParentExternalID: parentExternalID(transcript.Path),
+		ParentExternalID: parentID,
 		Title:            titleFromLines(lines),
 		StartedAt:        sql.NullString{String: startedAt, Valid: startedAt != ""},
 		EndedAt:          sql.NullString{String: endedAt, Valid: endedAt != ""},
 		MessageCount:     int64(len(lines)),
-		IsSubagent:       boolInt64(isSubagentPath(transcript.Path)),
+		IsSubagent:       boolInt64(isSubagent),
 		RawPath:          transcript.Path,
 	})
 	if err != nil {
@@ -509,6 +569,8 @@ func parseLine(raw []byte, lineNumber int64) (parsedLine, bool, error) {
 		CreatedAt:  parseClaudeTimestamp(line.Timestamp),
 		Raw:        line.Raw,
 		Cwd:        line.Cwd,
+		SessionID:  line.SessionID,
+		Sidechain:  line.Sidechain,
 		Blocks:     blocks,
 	}, true, nil
 }

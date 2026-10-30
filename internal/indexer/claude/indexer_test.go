@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/swift1337/membot/internal/db"
 	"github.com/swift1337/membot/internal/store"
 )
@@ -154,6 +157,82 @@ func TestParentExternalIDForSubagent(t *testing.T) {
 	if !isSubagentPath(path) {
 		t.Fatal("expected subagent path")
 	}
+}
+
+func TestIndexClaudeStorageLayouts(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name       string
+		path       string
+		metadata   string
+		wantParent string
+	}{
+		{name: "mainSession", path: "session-1.jsonl", metadata: `"sessionId":"session-1","isSidechain":false`},
+		{name: "flatSubagent", path: "agent-a.jsonl", metadata: `"sessionId":"session-1","isSidechain":true`, wantParent: "session-1"},
+		{name: "nestedSubagent", path: "session-1/subagents/agent-a.jsonl", metadata: `"sessionId":"session-1","isSidechain":true`, wantParent: "session-1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			// ARRANGE
+			root := t.TempDir()
+			path := filepath.Join(root, "projects", "-home-example-my-project", tt.path)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			transcript := `{"type":"system","cwd":"/unrelated/directory"}
+{"type":"user","message":{"role":"user","content":"Inspect the project"},"cwd":"/home/example/my-project",` + tt.metadata + `}
+`
+			require.NoError(t, os.WriteFile(path, []byte(transcript), 0o600))
+			st, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "membot.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = st.Close() })
+
+			// ACT
+			result, err := Index(t.Context(), st, Options{Root: root})
+
+			// ASSERT
+			require.NoError(t, err)
+			assert.Equal(t, 1, result.MessagesIndexed)
+			project, err := st.Queries().GetProjectBySlug(t.Context(), "home-example-my-project")
+			require.NoError(t, err)
+			assert.Equal(t, "/home/example/my-project", project.CanonicalPath.String)
+			assert.Equal(t, "my-project", project.Name.String)
+			source, err := st.Queries().GetSourceByKindRoot(t.Context(), db.GetSourceByKindRootParams{Kind: sourceKind, RootPath: root})
+			require.NoError(t, err)
+			conversation, err := st.Queries().GetConversationByExternalID(t.Context(), db.GetConversationByExternalIDParams{
+				SourceID: source.ID, ExternalID: externalID(path),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantParent, conversation.ParentExternalID.String)
+			assert.Equal(t, tt.wantParent != "", conversation.IsSubagent == 1)
+
+			// ACT: an unchanged run must retain resolved project metadata.
+			result, err = Index(t.Context(), st, Options{Root: root})
+
+			// ASSERT
+			require.NoError(t, err)
+			assert.Equal(t, 1, result.FilesSkipped)
+			project, err = st.Queries().GetProjectBySlug(t.Context(), "home-example-my-project")
+			require.NoError(t, err)
+			assert.Equal(t, "/home/example/my-project", project.CanonicalPath.String)
+		})
+	}
+}
+
+func TestDefaultRoot(t *testing.T) {
+	// ARRANGE
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+
+	// ACT / ASSERT
+	assert.Equal(t, root, DefaultRoot())
+
+	// ARRANGE
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+
+	// ACT / ASSERT
+	assert.Equal(t, filepath.Join(home, ".claude"), DefaultRoot())
 }
 
 func openTestStore(ctx context.Context, path string) (*store.Store, error) {

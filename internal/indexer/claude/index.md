@@ -7,8 +7,9 @@ parsing rules only — not the CLI or the database.
 ## Where Claude Code stores data
 
 Claude Code keeps per-project transcripts under the user's home directory. The
-indexer's **root** is `~/.claude` (`claude.DefaultRoot()`) and it reads the
-`projects/` subdirectory under it:
+indexer's **root** is `CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude`
+(`claude.DefaultRoot()`). An explicit indexing root overrides that default. It
+reads the `projects/` subdirectory under the root:
 
 ```
 ~/.claude/
@@ -18,8 +19,10 @@ indexer's **root** is `~/.claude` (`claude.DefaultRoot()`) and it reads the
 │   │   ├── <session-uuid>.jsonl
 │   │   ├── memory/                     # ignored (not .jsonl)
 │   │   ├── sessions-index.json         # ignored (not .jsonl)
-│   │   └── subagents/
-│   │       └── <subagent-uuid>.jsonl   # spawned subagent run
+│   │   ├── agent-<agent-id>.jsonl     # older flat subagent layout
+│   │   └── <session-uuid>/
+│   │       └── subagents/
+│   │           └── agent-<agent-id>.jsonl # spawned subagent run
 │   └── -Users-alice-Code-other-repo/
 │       └── <session-uuid>.jsonl
 ├── memory/                             # ignored
@@ -29,7 +32,7 @@ indexer's **root** is `~/.claude` (`claude.DefaultRoot()`) and it reads the
 └── ...                                 # backups, cache, plugins, etc. — ignored
 ```
 
-Only `~/.claude/projects/**/*.jsonl` is read. Everything else under `~/.claude`
+Only `<root>/projects/**/*.jsonl` is read. Everything else under the root
 (and any non-`.jsonl` file inside `projects/`, such as `sessions-index.json` or
 `memory/MEMORY.md`) is ignored.
 
@@ -45,11 +48,13 @@ workspace path in the slug by replacing path separators with hyphens, including 
 | `-Volumes-External-myproj` | `/Volumes/External/myproj` |
 
 When scraping, the leading `-` is stripped to form the stored slug
-(`strings.TrimPrefix(name, "-")`). The canonical path is reconstructed only when
-the trimmed name starts with `Users-` or `Volumes-`: hyphens are replaced with
-the OS path separator and a leading separator is prepended
-(`inferCanonicalPath`). Slugs that do not match this heuristic still become
-projects but get no canonical path; their display name falls back to the slug.
+(`strings.TrimPrefix(name, "-")`). The canonical path comes from a transcript's
+`cwd` when encoding it (replacing non-ASCII-alphanumeric characters with hyphens)
+matches the project directory name. This preserves hyphens within path components
+and ignores unrelated working-directory changes. If no matching `cwd` is found,
+the old heuristic remains: names starting with `Users-` or `Volumes-` are decoded
+by replacing hyphens with path separators. Other slugs get no canonical path and
+use the slug as their display name.
 
 **Every** subdirectory of `projects/` is treated as a project — there is no
 transcript-presence or prefix gate, and no `.code-workspace` parsing (Claude Code
@@ -63,20 +68,25 @@ directory is walked **recursively** and every `*.jsonl` file is ingested:
 ```
 projects/-Users-alice-Code-myapp/
 ├── 185b46c7-....jsonl                 # parent session
-└── subagents/
-    └── fc5c473c-....jsonl             # subagent run
+├── agent-fc5c473c.jsonl               # older flat subagent run
+└── 185b46c7-.../
+    └── subagents/
+        └── agent-fc5c473c.jsonl       # nested subagent run
 ```
 
 Conventions derived from the path:
 
-- **Conversation ID** = basename of the `.jsonl` file without extension (a UUID).
+- **Conversation ID** = basename of the `.jsonl` file without extension (a session
+  UUID or `agent-<agent-id>`).
 - **Parent link** = the path component immediately before a `subagents/`
-  directory, when present (`parentExternalID`).
-- **Subagent flag** = the path contains `/subagents/` (`isSubagentPath`).
+  directory, when present (`parentExternalID`); otherwise `sessionId` from a
+  message with `isSidechain: true`.
+- **Subagent flag** = the path contains `/subagents/` (`isSubagentPath`) or a
+  message has `isSidechain: true`.
 
 ## Transcript line format
 
-Each non-empty line is a JSON object. The parser (`claude-jsonl-v1`) decodes:
+Each non-empty line is a JSON object. The parser (`claude-jsonl-v2`) decodes:
 
 ```json
 {
@@ -157,7 +167,7 @@ discover(root/projects)
   → walk <project>/**/*.jsonl
   → for each file: parse JSONL lines
        → keep user/assistant lines, flatten blocks to message text
-       → conversation id / parent / subagent flag from the file path
+       → conversation id from the file path; parent / subagent flag from path or message metadata
        → extract file mentions from message text
        → extract tool calls + file paths from tool_use blocks
        → bad lines are recorded as parse errors, not fatal
@@ -215,7 +225,7 @@ Key constants in `indexer.go`:
 
 ```go
 sourceKind    = "claude"
-parserVersion = "claude-jsonl-v1"
+parserVersion = "claude-jsonl-v2"
 ```
 
 Bump `parserVersion` when parsing logic changes so existing files are re-read.

@@ -88,6 +88,9 @@ membot index all \
   --codex-root ~/.codex
 ```
 
+Claude Code transcripts are read from `~/.claude/projects/**/*.jsonl`, or
+`$CLAUDE_CONFIG_DIR/projects/**/*.jsonl` when configured.
+
 Rebuild from scratch:
 
 ```sh
