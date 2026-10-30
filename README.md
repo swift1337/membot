@@ -11,7 +11,7 @@ Give it a try and boost your clankers 🤖!
 
 ## Highlights
 
-- [x] ClaudeCode, Codex, and Cursor are supported
+- [x] Claude Code, Codex, Cursor, and OpenCode are supported
 - [x] Automatic background indexing on MacOS, including tool calls
 - [x] Query by keyword, agent, time or related files
 - [x] Use as CLI or add it as MCP to any tool
@@ -77,6 +77,7 @@ Index one source:
 membot index cursor
 membot index claude
 membot index codex
+membot index opencode
 ```
 
 Index custom roots:
@@ -85,11 +86,17 @@ Index custom roots:
 membot index all \
   --cursor-root ~/.cursor/projects \
   --claude-root ~/.claude \
-  --codex-root ~/.codex
+  --codex-root ~/.codex \
+  --opencode-root ~/.local/share/opencode
 ```
 
 Claude Code transcripts are read from `~/.claude/projects/**/*.jsonl`, or
 `$CLAUDE_CONFIG_DIR/projects/**/*.jsonl` when configured.
+OpenCode sessions are read from `opencode.db` in `$XDG_DATA_HOME/opencode`
+(default `~/.local/share/opencode`), using its SQLite message/part storage.
+The source database is opened read-only, including uncheckpointed WAL data.
+Legacy OpenCode JSON storage is not imported. Use `--agent opencode` with CLI
+or MCP searches to filter the indexed sessions.
 
 Rebuild from scratch:
 

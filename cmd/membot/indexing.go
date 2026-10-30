@@ -13,6 +13,7 @@ import (
 	"github.com/swift1337/membot/internal/indexer/claude"
 	"github.com/swift1337/membot/internal/indexer/codex"
 	"github.com/swift1337/membot/internal/indexer/cursor"
+	"github.com/swift1337/membot/internal/indexer/opencode"
 	"github.com/swift1337/membot/internal/store"
 )
 
@@ -39,6 +40,12 @@ var cmdIndexCodex = &cobra.Command{
 	Use:   "codex",
 	Short: "Index local Codex transcripts",
 	RunE:  runIndexCodex,
+}
+
+var cmdIndexOpenCode = &cobra.Command{
+	Use:   "opencode",
+	Short: "Index local OpenCode sessions",
+	RunE:  runIndexOpenCode,
 }
 
 var cmdIndexAll = &cobra.Command{
@@ -104,6 +111,22 @@ func runIndexCodex(cmd *cobra.Command, args []string) error {
 	return writeJSON(cmd, result)
 }
 
+func runIndexOpenCode(cmd *cobra.Command, args []string) error {
+	db, err := openIndexStore(cmd.Context())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = db.Close()
+	}()
+
+	result, err := opencode.Index(cmd.Context(), db, opencode.Options{Root: runtimeConfig.Indexing.OpenCodeRoot})
+	if err != nil {
+		return err
+	}
+	return writeJSON(cmd, result)
+}
+
 func openIndexStore(ctx context.Context) (*store.Store, error) {
 	db, err := openStore(ctx)
 	if err != nil {
@@ -133,9 +156,10 @@ func runIndexAll(cmd *cobra.Command, args []string) error {
 	}()
 
 	opts := indexer.AllOptions{
-		Codex:  indexer.CodexOptions{Root: runtimeConfig.Indexing.CodexRoot},
-		Claude: indexer.ClaudeOptions{Root: runtimeConfig.Indexing.ClaudeRoot},
-		Cursor: indexer.CursorOptions{Root: runtimeConfig.Indexing.CursorRoot},
+		Codex:    indexer.CodexOptions{Root: runtimeConfig.Indexing.CodexRoot},
+		Claude:   indexer.ClaudeOptions{Root: runtimeConfig.Indexing.ClaudeRoot},
+		Cursor:   indexer.CursorOptions{Root: runtimeConfig.Indexing.CursorRoot},
+		OpenCode: indexer.OpenCodeOptions{Root: runtimeConfig.Indexing.OpenCodeRoot},
 	}
 	if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Found: %s\n", formatFoundSources(indexer.FoundSourceNames(opts))); err != nil {
 		return err

@@ -7,6 +7,7 @@ import (
 	"github.com/swift1337/membot/internal/indexer/claude"
 	"github.com/swift1337/membot/internal/indexer/codex"
 	"github.com/swift1337/membot/internal/indexer/cursor"
+	"github.com/swift1337/membot/internal/indexer/opencode"
 	"github.com/swift1337/membot/internal/store"
 )
 
@@ -27,13 +28,14 @@ type queryConfig struct {
 }
 
 type indexingConfig struct {
-	CursorRoot string
-	ClaudeRoot string
-	CodexRoot  string
-	Reindex    bool
-	Watch      bool
-	Interval   time.Duration
-	LockPath   string
+	CursorRoot   string
+	ClaudeRoot   string
+	CodexRoot    string
+	OpenCodeRoot string
+	Reindex      bool
+	Watch        bool
+	Interval     time.Duration
+	LockPath     string
 }
 
 type serviceConfig struct {
@@ -48,11 +50,12 @@ var runtimeConfig = config{
 		OrderBy: "score",
 	},
 	Indexing: indexingConfig{
-		CursorRoot: cursor.DefaultRoot(),
-		ClaudeRoot: claude.DefaultRoot(),
-		CodexRoot:  codex.DefaultRoot(),
-		Interval:   defaultIndexInterval,
-		LockPath:   indexer.DefaultLockPath(),
+		CursorRoot:   cursor.DefaultRoot(),
+		ClaudeRoot:   claude.DefaultRoot(),
+		CodexRoot:    codex.DefaultRoot(),
+		OpenCodeRoot: opencode.DefaultRoot(),
+		Interval:     defaultIndexInterval,
+		LockPath:     indexer.DefaultLockPath(),
 	},
 	Service: serviceConfig{
 		Interval: defaultServiceInterval,

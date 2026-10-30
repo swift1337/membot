@@ -5,32 +5,42 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/swift1337/membot/internal/store"
 )
 
 func TestFoundSourceNames(t *testing.T) {
 	t.Parallel()
 
+	// ARRANGE
 	root := t.TempDir()
 	cursorRoot := filepath.Join(root, "cursor")
 	claudeRoot := filepath.Join(root, "claude")
 	codexRoot := filepath.Join(root, "codex")
+	openCodeRoot := filepath.Join(root, "opencode")
 	for _, dir := range []string{
 		cursorRoot,
 		filepath.Join(claudeRoot, "projects"),
 		filepath.Join(codexRoot, "sessions"),
+		openCodeRoot,
 	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("MkdirAll(%q): %v", dir, err)
 		}
 	}
 
+	require.NoError(t, os.WriteFile(filepath.Join(openCodeRoot, "opencode.db"), nil, 0o600))
+
+	// ACT
 	got := FoundSourceNames(AllOptions{
-		Cursor: CursorOptions{Root: cursorRoot},
-		Claude: ClaudeOptions{Root: claudeRoot},
-		Codex:  CodexOptions{Root: codexRoot},
+		Cursor:   CursorOptions{Root: cursorRoot},
+		Claude:   ClaudeOptions{Root: claudeRoot},
+		Codex:    CodexOptions{Root: codexRoot},
+		OpenCode: OpenCodeOptions{Root: openCodeRoot},
 	})
-	want := []string{"Cursor", "Claude", "Codex"}
+	// ASSERT
+	want := []string{"Cursor", "Claude", "Codex", "OpenCode"}
 	if len(got) != len(want) {
 		t.Fatalf("FoundSourceNames() = %#v, want %#v", got, want)
 	}
@@ -55,9 +65,10 @@ func TestIndexAllSkipsMissingSources(t *testing.T) {
 
 	root := t.TempDir()
 	result, err := IndexAll(ctx, st, AllOptions{
-		Cursor: CursorOptions{Root: filepath.Join(root, "missing-cursor")},
-		Claude: ClaudeOptions{Root: filepath.Join(root, "missing-claude")},
-		Codex:  CodexOptions{Root: filepath.Join(root, "missing-codex")},
+		Cursor:   CursorOptions{Root: filepath.Join(root, "missing-cursor")},
+		Claude:   ClaudeOptions{Root: filepath.Join(root, "missing-claude")},
+		Codex:    CodexOptions{Root: filepath.Join(root, "missing-codex")},
+		OpenCode: OpenCodeOptions{Root: filepath.Join(root, "missing-opencode")},
 	})
 	if err != nil {
 		t.Fatalf("IndexAll() error = %v", err)

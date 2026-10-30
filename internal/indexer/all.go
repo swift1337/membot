@@ -10,6 +10,7 @@ import (
 	"github.com/swift1337/membot/internal/indexer/claude"
 	"github.com/swift1337/membot/internal/indexer/codex"
 	"github.com/swift1337/membot/internal/indexer/cursor"
+	"github.com/swift1337/membot/internal/indexer/opencode"
 	"github.com/swift1337/membot/internal/store"
 	"golang.org/x/sync/errgroup"
 )
@@ -26,10 +27,15 @@ type CursorOptions struct {
 	Root string
 }
 
+type OpenCodeOptions struct {
+	Root string
+}
+
 type AllOptions struct {
-	Codex  CodexOptions
-	Claude ClaudeOptions
-	Cursor CursorOptions
+	Codex    CodexOptions
+	Claude   ClaudeOptions
+	Cursor   CursorOptions
+	OpenCode OpenCodeOptions
 }
 
 type NamedResult struct {
@@ -93,11 +99,23 @@ func IndexAll(ctx context.Context, st *store.Store, opts AllOptions) (AllResult,
 		})
 	}
 
+	var openCodeResult opencode.Result
+	if found[3].Found {
+		g.Go(func() error {
+			result, err := opencode.Index(ctx, st, opencode.Options{Root: opts.OpenCode.Root})
+			if err != nil {
+				return fmt.Errorf("index opencode: %w", err)
+			}
+			openCodeResult = result
+			return nil
+		})
+	}
+
 	if err := g.Wait(); err != nil {
 		return AllResult{}, err
 	}
 
-	results := make([]NamedResult, 0, 3)
+	results := make([]NamedResult, 0, 4)
 	if found[0].Found {
 		results = append(results, NamedResult{Name: "cursor", Result: cursorResult})
 	}
@@ -106,6 +124,9 @@ func IndexAll(ctx context.Context, st *store.Store, opts AllOptions) (AllResult,
 	}
 	if found[2].Found {
 		results = append(results, NamedResult{Name: "codex", Result: codexResult})
+	}
+	if found[3].Found {
+		results = append(results, NamedResult{Name: "opencode", Result: openCodeResult})
 	}
 	return AllResult{Indexers: results}, nil
 }
@@ -120,7 +141,17 @@ func sourceAvailability(opts AllOptions) []sourceStatus {
 		{DisplayName: "Cursor", Found: dirExists(defaultString(opts.Cursor.Root, cursor.DefaultRoot()))},
 		{DisplayName: "Claude", Found: dirExists(filepath.Join(defaultString(opts.Claude.Root, claude.DefaultRoot()), "projects"))},
 		{DisplayName: "Codex", Found: dirExists(filepath.Join(defaultString(opts.Codex.Root, codex.DefaultRoot()), "sessions"))},
+		{DisplayName: "OpenCode", Found: fileExists(filepath.Join(defaultString(opts.OpenCode.Root, opencode.DefaultRoot()), "opencode.db"))},
 	}
+}
+
+func fileExists(path string) bool {
+	path, err := expandPath(path)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func defaultString(value, fallback string) string {

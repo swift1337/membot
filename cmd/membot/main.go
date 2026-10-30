@@ -12,6 +12,7 @@ import (
 	"github.com/swift1337/membot/internal/indexer/claude"
 	"github.com/swift1337/membot/internal/indexer/codex"
 	"github.com/swift1337/membot/internal/indexer/cursor"
+	"github.com/swift1337/membot/internal/indexer/opencode"
 	"github.com/swift1337/membot/internal/store"
 )
 
@@ -45,7 +46,7 @@ func setup() error {
 	cmdRoot.AddCommand(cmdInit)
 
 	cmdRoot.AddCommand(cmdIndex)
-	cmdIndex.AddCommand(cmdIndexCursor, cmdIndexClaude, cmdIndexCodex, cmdIndexAll, cmdIndexStats)
+	cmdIndex.AddCommand(cmdIndexCursor, cmdIndexClaude, cmdIndexCodex, cmdIndexOpenCode, cmdIndexAll, cmdIndexStats)
 
 	cmdRoot.AddCommand(cmdService)
 	cmdService.AddCommand(cmdServiceInstall, cmdServiceUninstall, cmdServiceStatus)
@@ -60,7 +61,7 @@ func setup() error {
 
 	// Query
 	cmdQuery.PersistentFlags().StringVarP(&runtimeConfig.Query.Project, "project", "p", "", "Filter by project name, slug, or path")
-	cmdQuery.PersistentFlags().StringVar(&runtimeConfig.Query.Agent, "agent", "", "Filter by indexed agent source: cursor, claude, or codex")
+	cmdQuery.PersistentFlags().StringVar(&runtimeConfig.Query.Agent, "agent", "", "Filter by indexed agent source: cursor, claude, codex, or opencode")
 	cmdQuery.PersistentFlags().BoolVar(&runtimeConfig.Query.Text, "text", false, "Render results as formatted text instead of JSON")
 	cmdQuery.PersistentFlags().IntVar(&runtimeConfig.Query.Limit, "limit", runtimeConfig.Query.Limit, "Maximum number of results")
 	cmdQuery.Flags().StringVar(&runtimeConfig.Query.Since, "since", "", "Only include results since this time (e.g. yesterday, 3h, 1 week)")
@@ -70,6 +71,8 @@ func setup() error {
 	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.ClaudeRoot, "claude-root", claude.DefaultRoot(), "Claude Code data root")
 	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.CodexRoot, "codex-root", codex.DefaultRoot(), "Codex data root")
 	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.CursorRoot, "cursor-root", cursor.DefaultRoot(), "Cursor projects root")
+	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.OpenCodeRoot, "opencode-root", opencode.DefaultRoot(), "OpenCode data root containing opencode.db")
+	cmdIndexOpenCode.Flags().StringVar(&runtimeConfig.Indexing.OpenCodeRoot, "opencode-root", opencode.DefaultRoot(), "OpenCode data root containing opencode.db")
 	cmdIndexAll.Flags().BoolVar(&runtimeConfig.Indexing.Watch, "watch", false, "Keep indexing on an interval until interrupted")
 	cmdIndexAll.Flags().DurationVar(&runtimeConfig.Indexing.Interval, "interval", defaultIndexInterval, "Time between index runs when --watch is set")
 	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.LockPath, "lock", indexer.DefaultLockPath(), "Index lock file path when --watch is set")

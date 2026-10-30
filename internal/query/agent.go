@@ -8,12 +8,12 @@ import (
 func normalizeAgent(value string) (string, error) {
 	value = strings.ToLower(strings.TrimSpace(value))
 	switch value {
-	case "", "cursor", "claude", "codex":
+	case "", "cursor", "claude", "codex", "opencode":
 		return value, nil
 	case "claude-code", "claudecode":
 		return "claude", nil
 	default:
-		return "", fmt.Errorf("agent must be cursor, claude, or codex")
+		return "", fmt.Errorf("agent must be cursor, claude, codex, or opencode")
 	}
 }
 
