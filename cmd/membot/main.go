@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -66,6 +67,10 @@ func setup() error {
 	cmdQuery.PersistentFlags().IntVar(&runtimeConfig.Query.Limit, "limit", runtimeConfig.Query.Limit, "Maximum number of results")
 	cmdQuery.Flags().StringVar(&runtimeConfig.Query.Since, "since", "", "Only include results since this time (e.g. yesterday, 3h, 1 week)")
 	cmdQuery.Flags().StringVar(&runtimeConfig.Query.OrderBy, "order-by", runtimeConfig.Query.OrderBy, "Sort results by score, date-desc, or date-asc")
+
+	// MCP: --server takes an optional port, so a bare --server uses the default.
+	cmdMCP.Flags().Int("server", defaultMCPPort, "Serve MCP over HTTP on this localhost port")
+	cmdMCP.Flags().Lookup("server").NoOptDefVal = strconv.Itoa(defaultMCPPort)
 
 	cmdIndex.PersistentFlags().BoolVar(&runtimeConfig.Indexing.Reindex, "reindex", false, "Reindex from scratch")
 	cmdIndexAll.Flags().StringVar(&runtimeConfig.Indexing.ClaudeRoot, "claude-root", claude.DefaultRoot(), "Claude Code data root")

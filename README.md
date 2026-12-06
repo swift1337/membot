@@ -142,6 +142,15 @@ history without shelling out to the CLI.
 }
 ```
 
+To serve MCP over Streamable HTTP instead of stdio, pass `--server` with an
+optional port (default `4222`). It listens on `http://127.0.0.1:<port>/mcp` and
+fails if the port is already in use:
+
+```sh
+membot mcp --server        # http://127.0.0.1:4222/mcp
+membot mcp --server 8080   # http://127.0.0.1:8080/mcp
+```
+
 Then index transcripts first:
 
 ```sh
