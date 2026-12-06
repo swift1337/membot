@@ -2,7 +2,12 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"syscall"
+	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -13,6 +18,47 @@ const serverVersion = "dev"
 
 // Run serves membot over MCP on stdin/stdout until the client disconnects.
 func Run(ctx context.Context, st *store.Store) error {
+	if err := newServer(st).Run(ctx, &sdkmcp.StdioTransport{}); err != nil {
+		return fmt.Errorf("mcp server: %w", err)
+	}
+	return nil
+}
+
+// RunHTTP serves membot over MCP Streamable HTTP at http://127.0.0.1:<port>/mcp
+// until ctx is canceled.
+func RunHTTP(ctx context.Context, st *store.Store, port int) error {
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	switch {
+	case errors.Is(err, syscall.EADDRINUSE):
+		return fmt.Errorf("port %d is already in use", port)
+	case err != nil:
+		return fmt.Errorf("listen on %s: %w", addr, err)
+	}
+
+	sdkServer := newServer(st)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server {
+		return sdkServer
+	}, nil))
+
+	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+	}()
+
+	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("mcp server: %w", err)
+	}
+	return nil
+}
+
+func newServer(st *store.Store) *sdkmcp.Server {
 	srv := &server{store: st}
 
 	sdkServer := sdkmcp.NewServer(&sdkmcp.Implementation{
@@ -55,10 +101,7 @@ func Run(ctx context.Context, st *store.Store) error {
 			"log/blame on the file, since conversations capture the intent behind changes.",
 	}, srv.searchFileContext)
 
-	if err := sdkServer.Run(ctx, &sdkmcp.StdioTransport{}); err != nil {
-		return fmt.Errorf("mcp server: %w", err)
-	}
-	return nil
+	return sdkServer
 }
 
 type server struct {
